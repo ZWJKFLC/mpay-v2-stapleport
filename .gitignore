@@ -1,0 +1,4 @@
+/stapleport-private/
+/ui/node_modules/
+*.sqlite*
+*.log
