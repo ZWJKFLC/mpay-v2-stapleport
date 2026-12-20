@@ -62,3 +62,5 @@ cd ui && npm ci --ignore-scripts && npm test && npm run build
 ```
 
 收银页基于 [Collect Checkout](https://github.com/ZWJKFLC/collect-checkout)，已附构建产物。许可见 LICENSE 和 THIRD_PARTY.txt。
+
+Need help with setup or a test payment? Use `/ask` in [Collect support on Discord](https://discord.gg/R2mCNM9GgT). Keep keys, checkout links and customer details private.
