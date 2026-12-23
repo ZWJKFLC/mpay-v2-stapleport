@@ -9,6 +9,7 @@ let zh = true
 const t = (en,cn) => zh ? cn : en
 let a, account, busy=false, polling=false, submitted=false, state='loading', rate='', issue=''
 let version=0, verified=0, testMode
+let own='', received=false
 const statusPath = location.pathname.replace('/checkout/','/status/')
 const lock = ()=>'collect:sent:'+a.id
 function link(el,hash) {
@@ -20,7 +21,7 @@ function remaining() {
   if (!a) return
   const s=Math.max(0,Math.ceil((a.expiresAt-Date.now())/1000))
   put('time',['pending','confirming','unavailable'].includes(state) ? [Math.floor(s/60),s%60].map(v=>String(v).padStart(2,'0')).join(':') : '')
-  if (!s && state==='pending') { state='expired'; draw() }
+  if (!s && state==='pending') { state='unavailable'; draw() }
 }
 function draw() {
   const test = testMode ?? (!a || isTest(a))
@@ -78,6 +79,7 @@ async function mount(invoice) {
 async function check() {
   assert(/^\/stapleport\/status\/[a-f0-9]{48}\/$/.test(statusPath))
   const data=await request(statusPath)
+  if (['confirming','review','paid','test_paid','expired'].includes(data.state)) received=true
   if (data.state!=='pending') {
     assert(['paid','test_paid','confirming','review','expired'].includes(data.state))
     assert(typeof data.test==='boolean' && (!a || data.test===isTest(a)))
@@ -87,6 +89,7 @@ async function check() {
   if (!a) await mount(data.invoice)
   rate=data.rate.replace(/ · (\d{4}-\d{2}-\d{2})$/, '\n$1')
   assert(JSON.stringify(a)===JSON.stringify(data.invoice) && Date.now()<a.expiresAt)
+  assert(!received || data.state!=='pending')
   return data.state
 }
 async function poll() {
@@ -98,7 +101,9 @@ async function poll() {
     if (seq!==version) return
     state=next
     verified=Date.now()
-    submitted=!!a && !!localStorage.getItem(lock())
+    const saved=a && localStorage.getItem(lock())
+    submitted=!!(saved || own)
+    if (saved) link('receipt',saved)
     if (state!=='pending') issue=''
   } catch {if (seq===version) state='unavailable'}
   finally {polling=false; draw()}
@@ -110,23 +115,64 @@ async function preflight() {
   const next=await check()
   assert(seq===version && !document.hidden)
   state=next
-  assert(state==='pending' && Date.now()+15000<a.expiresAt && !localStorage.getItem(lock()))
+  assert(state==='pending' && !submitted && Date.now()+15000<a.expiresAt && !localStorage.getItem(lock()))
   verified=Date.now()
   return seq
 }
+function exclusive(key,run) {
+  if (navigator.locks?.request) {
+    return navigator.locks.request(key,{ifAvailable:true},slot=>{
+      assert(slot)
+      return run()
+    })
+  }
+  return new Promise((resolve,reject)=>{
+    const db=indexedDB.open('collect-checkout-locks',1)
+    db.onupgradeneeded=()=>db.result.createObjectStore('orders')
+    db.onerror=()=>reject(db.error)
+    db.onsuccess=()=>{
+      const connection=db.result
+      try {
+        const tx=connection.transaction('orders','readwrite')
+        tx.onabort=()=>reject(tx.error)
+        tx.objectStore('orders').get(key).onsuccess=()=>{
+          try {resolve(run())} catch (e) {reject(e)}
+        }
+      } catch (e) {reject(e)}
+      finally {connection.close()}
+    }
+  })
+}
+function rejected(e) {
+  if (e?.code!==4001) return false
+  try {
+    const details=JSON.stringify([e.message,e.hash,e.transactionHash,e.data,e.cause,e])
+    return !/0x[0-9a-f]{64}/i.test(details)
+  } catch {return false}
+}
 async function protect() {
   const seq=await preflight()
-  return async()=>{
-    const reserve=()=>{
-      assert(seq===version && !document.hidden && Date.now()-verified<10000 && Date.now()+15000<a.expiresAt)
-      assert(!localStorage.getItem(lock()))
-      localStorage.setItem(lock(),'waiting')
-      submitted=true
-      draw()
+  const key=lock()
+  return (dispatch,unchanged)=>exclusive(key,async()=>{
+    if (unchanged) assert(unchanged())
+    assert(seq===version && !document.hidden && state==='pending' && !received && !submitted)
+    assert(Date.now()-verified<10000 && Date.now()+15000<a.expiresAt && !localStorage.getItem(key))
+    const marker='waiting:'+crypto.getRandomValues(new Uint32Array(4)).join('-')
+    localStorage.setItem(key,marker)
+    assert(localStorage.getItem(key)===marker)
+    own=marker
+    submitted=true
+    try {
+      return await dispatch()
+    } catch (e) {
+      if (unchanged && rejected(e) && localStorage.getItem(key)===marker) {
+        localStorage.removeItem(key)
+        own=''
+        submitted=false
+      }
+      throw e
     }
-    if (navigator.locks) await navigator.locks.request(lock(),reserve)
-    else reserve()
-  }
+  })
 }
 function action(id,fn) {
   $(id).onclick=async()=>{
@@ -135,17 +181,19 @@ function action(id,fn) {
     busy=true
     issue=t('Working…','处理中…')
     draw()
+    let retry=false
     try { await fn(); issue='' }
-    catch(e) {
-      if (e.code===4001 && id==='send' && submitted && localStorage.getItem(lock())==='waiting') {
-        localStorage.removeItem(lock())
-        submitted=false
+    catch {
+      if ((id==='send' || id==='auto') && !own && state==='pending') {
+        retry=true
+        state='unavailable'
       }
       issue=submitted?t('Check the transaction before retrying.','请先核对交易，勿重复支付。'):
         id==='connect'?t('Open in an EVM wallet browser and approve connection.','请使用支持 EVM 的钱包浏览器并授权连接。'):
         t('Could not complete. Check wallet, address, network or faucet limits.','未能完成，请核对钱包、地址、网络或水龙头限额。')
     }
     finally {busy=false;draw()}
+    if (retry) await poll()
   }
 }
 $('language').onclick=()=>{zh=!zh;draw()}
@@ -162,7 +210,7 @@ action('copy',async()=>{
 })
 for (const name of ['auto','send']) action(name,async()=>{
   const tx=await (name==='auto'?automatic(a,protect):send(a,window.ethereum,account,protect))
-  localStorage.setItem(lock(),tx)
+  if (localStorage.getItem(lock())===own) localStorage.setItem(lock(),tx)
   link('receipt',tx)
 })
 function suspend(){
@@ -172,6 +220,17 @@ function suspend(){
 }
 window.addEventListener('pagehide',suspend)
 window.addEventListener('pageshow',()=>poll())
+window.addEventListener('storage',event=>{
+  if (!a || event.key!==lock()) return
+  if (event.newValue) {
+    submitted=true
+    link('receipt',event.newValue)
+    draw()
+  } else if (!own) {
+    suspend()
+    poll()
+  }
+})
 document.addEventListener('visibilitychange',()=>document.hidden?suspend():poll())
 async function init(){
   draw()

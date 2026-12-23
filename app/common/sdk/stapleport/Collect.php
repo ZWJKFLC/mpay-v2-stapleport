@@ -57,7 +57,7 @@ final class Collect
         curl_setopt_array($handle, [
             CURLOPT_CONNECTTIMEOUT => 3, CURLOPT_TIMEOUT => 8, CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_HTTPHEADER => ['Accept: application/json', 'Content-Type: application/json'],
-            CURLOPT_USERAGENT => 'Stapleport-Collect-MPAY-V2/0.1.1',
+            CURLOPT_USERAGENT => 'Stapleport-Collect-MPAY-V2/0.1.2',
             CURLOPT_WRITEFUNCTION => static function ($handle, string $chunk) use (&$buffer): int {
                 if (strlen($buffer) + strlen($chunk) > 1048576) {
                     return 0;

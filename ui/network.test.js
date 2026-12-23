@@ -29,7 +29,7 @@ function provider(){
 }
 test('add missing SP network, switch and send exact native value',async()=>{
   const w=provider()
-  assert.equal(await send(sp,w,from,()=>()=>w.protected=true),hash)
+  assert.equal(await send(sp,w,from,()=>dispatch=>{w.protected=true;return dispatch()}),hash)
   assert.equal(w.chain,'0x133a4')
   assert.deepEqual(w.metadata,{chainId:'0x133a4',chainName:'Stapleport Testnet',
     nativeCurrency:{name:'Stapleport USD',symbol:'USDSP',decimals:18},
@@ -44,7 +44,7 @@ test('refuse a chain change during checkout',async()=>{
 test('BSC uses a fixed token transfer with no native value',async()=>{
   const w=provider()
   w.chain='0x1'
-  await send(bsc,w,from,()=>()=>w.protected=true)
+  await send(bsc,w,from,()=>dispatch=>{w.protected=true;return dispatch()})
   assert.deepEqual(w.metadata,{chainId:'0x38',chainName:'BNB Smart Chain Mainnet',
     nativeCurrency:{name:'BNB Chain Native Token',symbol:'BNB',decimals:18},
     rpcUrls:['https://bsc-dataseed1.bnbchain.org'],blockExplorerUrls:['https://bscscan.com']})

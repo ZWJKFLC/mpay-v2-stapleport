@@ -176,11 +176,13 @@ final class Store
             $this->db->prepare("UPDATE sp_orders SET state='confirming' WHERE secret=? AND state='pending'")
                 ->execute([$order['key']]);
         };
-        $state = time() >= $deadline ? 'expired' : $this->collect->check($order['invoice'], $observed);
+        $state = $this->collect->check($order['invoice'], $observed);
         $now = time();
-        if ($now >= $deadline && $state !== 'expired') $state = 'review';
         if (!in_array($state, ['pending','confirming','expired','review',$this->test?'simulated':'paid'], true)) {
             throw new RuntimeException('Inconsistent state');
+        }
+        if ($now >= $deadline) {
+            $state = in_array($state, ['pending','expired'], true) ? 'expired' : 'review';
         }
         $update = $this->db->prepare("UPDATE sp_orders SET state=CASE
             WHEN state='confirming' AND ?='pending' THEN 'confirming'

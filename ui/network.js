@@ -63,8 +63,8 @@ export async function automatic(a, protect) {
   tx.signature = key.sign(tx.unsignedHash)
   await chain()
   const reserve=await protect()
-  await reserve()
-  const sent = await rpc('eth_sendRawTransaction',tx.serialized)
+  const raw=tx.serialized
+  const sent = await reserve(()=>rpc('eth_sendRawTransaction',raw))
   assert(sent === tx.hash)
   return sent
 }
@@ -87,12 +87,25 @@ export async function send(a, wallet, from, protect) {
   const value = parseUnits(a.amount)
   const tx = test ? {from,to:a.address,value:toQuantity(value)} :
     {from,to:bscToken,value:'0x0',data:contracts.encodeFunctionData('transfer',[a.address,value])}
-  assert(getAddress((await call('eth_accounts'))[0]) === from)
-  const reserve=await protect()
-  assert(getAddress((await call('eth_accounts'))[0]) === from)
-  assert(await call('eth_chainId') === chainId && Date.now()+15000<a.expiresAt)
-  await reserve()
-  const hash = await call('eth_sendTransaction',[tx])
-  assert(validHash(hash))
-  return hash
+  let changed=false
+  const invalidate=()=>{changed=true}
+  const watch=typeof wallet.on==='function' && typeof wallet.removeListener==='function'
+  try {
+    if (watch) {
+      wallet.on('accountsChanged',invalidate)
+      wallet.on('chainChanged',invalidate)
+    }
+    assert(getAddress((await call('eth_accounts'))[0]) === from)
+    const reserve=await protect()
+    assert(getAddress((await call('eth_accounts'))[0]) === from)
+    assert(await call('eth_chainId') === chainId && Date.now()+15000<a.expiresAt && !changed)
+    const hash = await reserve(()=>call('eth_sendTransaction',[tx]),()=>!changed)
+    assert(validHash(hash))
+    return hash
+  } finally {
+    if (watch) {
+      wallet.removeListener('accountsChanged',invalidate)
+      wallet.removeListener('chainChanged',invalidate)
+    }
+  }
 }

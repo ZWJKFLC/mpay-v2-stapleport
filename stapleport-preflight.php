@@ -22,7 +22,7 @@ try {
         'invoice'=>['id'=>'probe','chain'=>$test?78756:56],
     ];
     if (Host::open(Host::connect(), $probe)) throw new RuntimeException();
-    echo 'Stapleport 0.1.1 ', $test?'test':'bsc', " preflight OK\n";
+    echo 'Stapleport 0.1.2 ', $test?'test':'bsc', " preflight OK\n";
 } catch (Throwable) {
     fwrite(STDERR, "Preflight failed. Check PHP extensions, private directory, mode, open orders and host access.\n");
     exit(1);

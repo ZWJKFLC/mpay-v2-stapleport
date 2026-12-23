@@ -218,9 +218,20 @@ foreach (['test','bsc'] as $mode) {
         ok($plugin->query($query)['status'] === 'unknown');
     }
     $late = $store->order(['transactionId'=>$other,'currency'=>'CNY','total'=>'6.66','deadline'=>time()-1],null);
-    ok($store->status($late) === 'expired');
+    ok($store->status($late) === 'review');
+    $terms = $late['terms'];
+    $terms['transactionId'] = $other.'a';
+    $empty = $store->order($terms,null);
+    Collect::$state = 'pending';
+    ok($store->status($empty) === 'expired');
+    $terms['transactionId'] = $other.'b';
+    $partial = $store->order($terms,null);
+    Collect::$state = 'partial-outage';
+    rejects(fn()=>$store->status($partial), \RuntimeException::class);
+    Collect::$state = 'pending';
+    ok($store->status($partial) === 'review');
     $plugin->init($config);
     Collect::$state = 'pending';
 }
-ok(Collect::$creates === 4);
+ok(Collect::$creates === 8);
 echo "$passed checks passed\n";
