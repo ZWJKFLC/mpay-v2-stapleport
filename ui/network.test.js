@@ -10,7 +10,7 @@ const hash='0x'+'a'.repeat(64)
 function provider(){
   return {chain:'0x38',added:false,protected:false,async request({method,params}){
     if(method==='eth_chainId') return this.chain
-    if(method==='eth_accounts') return [from]
+    if(method==='eth_accounts') return [this.account || from]
     if(method==='wallet_switchEthereumChain'){
       if(!this.added) throw {code:4902}
       this.chain=params[0].chainId
@@ -29,7 +29,7 @@ function provider(){
 }
 test('add missing SP network, switch and send exact native value',async()=>{
   const w=provider()
-  assert.equal(await send(sp,w,from,()=>w.protected=true),hash)
+  assert.equal(await send(sp,w,from,()=>()=>w.protected=true),hash)
   assert.equal(w.chain,'0x133a4')
   assert.deepEqual(w.metadata,{chainId:'0x133a4',chainName:'Stapleport Testnet',
     nativeCurrency:{name:'Stapleport USD',symbol:'USDSP',decimals:18},
@@ -44,7 +44,7 @@ test('refuse a chain change during checkout',async()=>{
 test('BSC uses a fixed token transfer with no native value',async()=>{
   const w=provider()
   w.chain='0x1'
-  await send(bsc,w,from,()=>w.protected=true)
+  await send(bsc,w,from,()=>()=>w.protected=true)
   assert.deepEqual(w.metadata,{chainId:'0x38',chainName:'BNB Smart Chain Mainnet',
     nativeCurrency:{name:'BNB Chain Native Token',symbol:'BNB',decimals:18},
     rpcUrls:['https://bsc-dataseed1.bnbchain.org'],blockExplorerUrls:['https://bscscan.com']})
@@ -54,4 +54,18 @@ test('BSC uses a fixed token transfer with no native value',async()=>{
 test('no faucet or automatic payment on BSC',async()=>{
   await assert.rejects(automatic(bsc,()=>{}),/Verification failed/)
   await assert.rejects(claim(bsc,from),/Verification failed/)
+})
+test('reject stale checkout, switched account and expired order before wallet prompt',async()=>{
+  for (const mode of ['cancelled','account','expired']) {
+    const w=provider()
+    const invoice={...sp}
+    await assert.rejects(send(invoice,w,from,()=>{
+      if (mode==='cancelled') throw Error('stale host')
+      if (mode==='account') w.account=sp.address
+      if (mode==='expired') invoice.expiresAt=Date.now()-1
+      return ()=>w.protected=true
+    }))
+    assert.equal(w.protected,false)
+    assert.equal(w.tx,undefined)
+  }
 })

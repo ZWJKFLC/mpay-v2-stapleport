@@ -15,7 +15,7 @@ use support\Request;
 final class StapleportPayment extends BasePayment
 {
     protected array $paymentInfo = [
-        'code'=>'stapleport', 'name'=>'Stapleport Collect', 'version'=>'0.1.0',
+        'code'=>'stapleport', 'name'=>'Stapleport Collect', 'version'=>'0.1.1',
         'author'=>'ZWJKFLC', 'link'=>'https://github.com/ZWJKFLC',
         'pay_types'=>['sp_collect'],
         'config_schema'=>[[

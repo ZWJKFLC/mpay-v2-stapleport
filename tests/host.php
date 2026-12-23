@@ -6,6 +6,7 @@ use app\service\payment\runtime\PaymentPluginFactoryService;
 use Illuminate\Database\Capsule\Manager;
 
 if (PHP_SAPI !== 'cli') exit;
+date_default_timezone_set('Asia/Shanghai');
 $loader = require getenv('MPAY_ROOT').'/vendor/autoload.php';
 $loader->addPsr4('app\\', dirname(__DIR__).'/app', true);
 

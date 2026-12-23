@@ -8,6 +8,7 @@ const put = (id,text) => { $(id).textContent = text }
 let zh = true
 const t = (en,cn) => zh ? cn : en
 let a, account, busy=false, polling=false, submitted=false, state='loading', rate='', issue=''
+let version=0, verified=0, testMode
 const statusPath = location.pathname.replace('/checkout/','/status/')
 const lock = ()=>'collect:sent:'+a.id
 function link(el,hash) {
@@ -22,11 +23,11 @@ function remaining() {
   if (!s && state==='pending') { state='expired'; draw() }
 }
 function draw() {
-  const test = !a || isTest(a)
-  const active = !!a && state==='pending' && !submitted
+  const test = testMode ?? (!a || isTest(a))
+  const active = !document.hidden && !!a && state==='pending' && !submitted && !busy && Date.now()-verified<10000
   document.documentElement.lang=zh?'zh':'en'
   put('language',zh?'English':'中文')
-  put('network',!a?'Collect':test?'Stapleport Testnet · 78756':'BNB Smart Chain Mainnet · 56')
+  put('network',!a && testMode===undefined?'Collect':test?'Stapleport Testnet · 78756':'BNB Smart Chain Mainnet · 56')
   put('title',t('Order total','订单金额'))
   put('total',a?a.amount+' '+a.symbol:'…')
   put('rate',rate)
@@ -34,7 +35,7 @@ function draw() {
   const labels = {
     loading:t('Checking…','正在核对…'),pending:submitted?t('Sent or awaiting signature. Do not resend.','已发起付款或等待签名，请勿重复付款。'):t('Waiting for payment · checking automatically','等待付款 · 自动验款中'),
     test_paid:t('Test payment confirmed','测试已到账'), paid:t('Payment confirmed','已确认收款'),
-    review:t('Needs review. Do not pay again.','待核对，请勿再次付款。'),confirming:t('Waiting for confirmation','等待链上确认'),
+    review:t('Needs review. Do not pay again.','待核对，请勿再次付款。'),confirming:t('Funds detected. Do not pay again.','已检测到转账，请勿重复付款。'),
     expired:t('Payment window closed','支付已过期'),unavailable:t('Verification unavailable. Do not pay.','暂时无法验款，请勿支付。')
   }
   put('state',labels[state])
@@ -58,7 +59,7 @@ function draw() {
   show('done',done)
   put('badge',paid?'✓':'!')
   put('result',labels[state])
-  put('detail',test?t('No fulfillment. Test coins have no monetary value.','未触发发货，测试币没有实际价值。'):paid?t('The shop verifies settlement separately.','商户将独立核验到账结果。'):t('Contact the shop before taking any further action.','请先联系商户核对。'))
+  put('detail',test && paid?t('No fulfillment. Test coins have no monetary value.','未触发发货，测试币没有实际价值。'):paid?t('The shop verifies settlement separately.','商户将独立核验到账结果。'):t('Contact the shop before taking any further action.','请先联系商户核对。'))
   put('message',issue)
   for (const b of document.querySelectorAll('button:not(#language)')) b.disabled=busy || state==='loading'
   remaining()
@@ -77,29 +78,60 @@ async function mount(invoice) {
 async function check() {
   assert(/^\/stapleport\/status\/[a-f0-9]{48}\/$/.test(statusPath))
   const data=await request(statusPath)
+  if (data.state!=='pending') {
+    assert(['paid','test_paid','confirming','review','expired'].includes(data.state))
+    assert(typeof data.test==='boolean' && (!a || data.test===isTest(a)))
+    testMode=data.test
+    return data.state
+  }
   if (!a) await mount(data.invoice)
   rate=data.rate.replace(/ · (\d{4}-\d{2}-\d{2})$/, '\n$1')
-  assert(JSON.stringify(a)===JSON.stringify(data.invoice))
+  assert(JSON.stringify(a)===JSON.stringify(data.invoice) && Date.now()<a.expiresAt)
   return data.state
 }
 async function poll() {
-  if (polling || busy || ['paid','test_paid','expired','review'].includes(state)) return
+  if (document.hidden || polling || busy || ['paid','test_paid','expired','review'].includes(state)) return
   polling=true
-  try { state=await check(); if (state!=='pending') issue='' }
-  catch {state='unavailable'}
+  const seq=++version
+  try {
+    const next=await check()
+    if (seq!==version) return
+    state=next
+    verified=Date.now()
+    submitted=!!a && !!localStorage.getItem(lock())
+    if (state!=='pending') issue=''
+  } catch {if (seq===version) state='unavailable'}
   finally {polling=false; draw()}
 }
-async function protect() {
+async function preflight() {
   assert(!submitted && !localStorage.getItem(lock()))
-  state=await check()
+  const seq=++version
+  state='unavailable'
+  const next=await check()
+  assert(seq===version && !document.hidden)
+  state=next
   assert(state==='pending' && Date.now()+15000<a.expiresAt && !localStorage.getItem(lock()))
-  localStorage.setItem(lock(),'waiting')
-  submitted=true
-  draw()
+  verified=Date.now()
+  return seq
+}
+async function protect() {
+  const seq=await preflight()
+  return async()=>{
+    const reserve=()=>{
+      assert(seq===version && !document.hidden && Date.now()-verified<10000 && Date.now()+15000<a.expiresAt)
+      assert(!localStorage.getItem(lock()))
+      localStorage.setItem(lock(),'waiting')
+      submitted=true
+      draw()
+    }
+    if (navigator.locks) await navigator.locks.request(lock(),reserve)
+    else reserve()
+  }
 }
 function action(id,fn) {
   $(id).onclick=async()=>{
-    if (busy) return
+    if (busy || state!=='pending' || submitted || !a || document.hidden) return
+    version++
     busy=true
     issue=t('Working…','处理中…')
     draw()
@@ -123,6 +155,7 @@ action('connect',async()=>{
 })
 action('claim',async()=>link('funded',await claim(a,$('target').value.trim())))
 action('copy',async()=>{
+  await preflight()
   await navigator.clipboard.writeText(a.address)
   setTimeout(()=>put('copy',t('Copied','已复制')),0)
   setTimeout(draw,1800)
@@ -132,10 +165,21 @@ for (const name of ['auto','send']) action(name,async()=>{
   localStorage.setItem(lock(),tx)
   link('receipt',tx)
 })
+function suspend(){
+  version++
+  if (state==='pending') state='unavailable'
+  draw()
+}
+window.addEventListener('pagehide',suspend)
+window.addEventListener('pageshow',()=>poll())
+document.addEventListener('visibilitychange',()=>document.hidden?suspend():poll())
 async function init(){
   draw()
   await poll()
-  setInterval(remaining,1000)
+  setInterval(()=>{
+    if (state==='pending' && Date.now()-verified>=10000) {state='unavailable';draw()}
+    remaining()
+  },1000)
   setInterval(poll,5000)
 }
 if (window.top===window.self) init()

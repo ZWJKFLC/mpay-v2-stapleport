@@ -79,7 +79,9 @@ function rpc(array $request): mixed
 
 function curl_exec(object $handle): bool
 {
-    global $order,$hub,$override;
+    global $order,$hub,$override,$outage;
+    $api = str_starts_with((string)parse_url($handle->url,PHP_URL_PATH), '/v1/');
+    if ($outage === ($api?'api':'rpc')) throw new \RuntimeException('Offline');
     $body = json_decode($handle->options[CURLOPT_POSTFIELDS] ?? 'null',true);
     $data = match (parse_url($handle->url,PHP_URL_PATH)) {
         '/v1/chains'=>['success'=>true,'chains'=>[[
@@ -119,7 +121,19 @@ foreach ([true,false] as $test) {
     ];
     $invoice = $collect->create($order['treasury'],$order['channel'],'1.00');
     ok($invoice['baseline'] === '7' && $collect->check($invoice) === 'pending');
+    foreach (['api','rpc'] as $outage) {
+        $received = 8;
+        $order['live_received'] = '8';
+        $seen = false;
+        $mark = static function () use (&$seen) { $seen = true; };
+        rejects(fn()=>$collect->check($invoice,$mark));
+        ok($seen);
+    }
+    $outage = null;
+    $received = 7;
+    $order['live_received'] = '7';
     $order['status'] = 'funded';
+    ok($collect->check($invoice) === 'confirming');
     $order['live_received'] = (string)$target;
     ok($collect->check($invoice) === 'confirming');
     $received = $target;

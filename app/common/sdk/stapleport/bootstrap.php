@@ -3,4 +3,5 @@ declare(strict_types=1);
 
 require_once __DIR__.'/Collect.php';
 require_once __DIR__.'/Quote.php';
+require_once __DIR__.'/Host.php';
 require_once __DIR__.'/Store.php';

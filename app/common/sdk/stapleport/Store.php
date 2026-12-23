@@ -23,6 +23,14 @@ final class Store
                 && !($test && preg_match('~^http://127\.0\.0\.1:[0-9]{1,5}$~D', $origin)))) {
             throw new RuntimeException('Invalid site settings');
         }
+        $other = self::DIR.($test ? 'bsc' : 'test').'.sqlite';
+        if (is_file($other)) {
+            $db = self::connect($other);
+            if ($db->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sp_orders'")->fetchColumn()
+                && $db->query("SELECT 1 FROM sp_orders WHERE state IN ('pending','confirming') OR (state='paid' AND ack=0) LIMIT 1")->fetchColumn()) {
+                throw new RuntimeException('Restore previous mode and reconcile outstanding orders');
+            }
+        }
         return [$origin, self::DIR.$cfg['mode'].'.sqlite', $test];
     }
 
@@ -93,8 +101,8 @@ final class Store
 
     public function __construct(string $database, private string $treasury, private bool $test)
     {
-        if (!Collect::valid_treasury($treasury) || !str_starts_with($database, '/') || !is_file($database)) {
-            throw new RuntimeException('Pre-create a private SQLite file and set a valid treasury');
+        if (!str_starts_with($database, '/') || !is_file($database)) {
+            throw new RuntimeException('Pre-create a private SQLite file');
         }
         $this->db = self::connect($database);
         $this->db->exec('CREATE TABLE IF NOT EXISTS sp_orders (
@@ -113,7 +121,7 @@ final class Store
         }
         $data = json_decode($row['payload'], true, 32, JSON_THROW_ON_ERROR);
         $i = $data['invoice'];
-        if ($i['chain'] !== $this->collect->chain || $i['treasury'] !== $this->treasury
+        if ($i['chain'] !== $this->collect->chain || !Collect::valid_treasury($i['treasury'])
             || $i['amount'] !== $data['quote']['amount']
             || ($this->test && $row['state'] === 'paid')
             || $i['id'] !== $row['ref'] || $data['terms']['transactionId'] !== $row['txn']) {
@@ -148,6 +156,7 @@ final class Store
         if ($ref !== null) {
             throw new RuntimeException('Unknown order');
         }
+        if (!Collect::valid_treasury($this->treasury)) throw new RuntimeException('Invalid treasury');
         $quote = Quote::fetch($terms['currency'], $terms['total']);
         $invoice = $this->collect->create($this->treasury, bin2hex(random_bytes(16)), $quote['amount']);
         $key = bin2hex(random_bytes(24));
@@ -163,30 +172,48 @@ final class Store
             return $order['state'];
         }
         $deadline = min($order['terms']['deadline'], $order['invoice']['expires']);
-        $state = time() >= $deadline ? 'expired' : $this->collect->check($order['invoice']);
+        $observed = function () use ($order): void {
+            $this->db->prepare("UPDATE sp_orders SET state='confirming' WHERE secret=? AND state='pending'")
+                ->execute([$order['key']]);
+        };
+        $state = time() >= $deadline ? 'expired' : $this->collect->check($order['invoice'], $observed);
         $now = time();
         if ($now >= $deadline && $state !== 'expired') $state = 'review';
         if (!in_array($state, ['pending','confirming','expired','review',$this->test?'simulated':'paid'], true)) {
             throw new RuntimeException('Inconsistent state');
         }
-        $update = $this->db->prepare("UPDATE sp_orders SET state=?, checked=? WHERE secret=? AND state IN ('pending','confirming')");
-        $update->execute([$state,$now,$order['key']]);
+        $update = $this->db->prepare("UPDATE sp_orders SET state=CASE
+            WHEN state='confirming' AND ?='pending' THEN 'confirming'
+            WHEN state='confirming' AND ?='expired' THEN 'review'
+            ELSE ? END, checked=? WHERE secret=? AND state IN ('pending','confirming')");
+        $update->execute([$state,$state,$state,$now,$order['key']]);
         return $this->lookup('secret', $order['key'])['state'];
     }
 
-    public function view(string $key): array
+    public function view(string $key, ?PDO $host = null): array
     {
         $order = $this->lookup('secret', $key);
         if (!$order) {
             throw new RuntimeException('Unknown order');
         }
-        $state = $order['checked'] > time()-4 ? $order['state'] : $this->status($order);
+        $state = $this->status($order);
+        if ($state === 'pending') {
+            $open = Host::open($host ?? Host::connect(), $order);
+            $state = $this->lookup('secret', $key)['state'];
+            if ($state === 'pending' && !$open) $state = 'review';
+            if ($state === 'pending' && time() >= min($order['terms']['deadline'], $order['invoice']['expires'])) {
+                $state = 'expired';
+            }
+        }
+        if ($state !== 'pending') {
+            return ['state'=>$state === 'simulated'?'test_paid':$state,'test'=>$this->test];
+        }
         $i = $order['invoice'];
         return [
             'invoice'=>['id'=>$i['id'],'amount'=>$i['amount'],'address'=>$i['wallet'],'chainId'=>$i['chain'],
                 'expiresAt'=>min($order['terms']['deadline'],$i['expires'])*1000,'symbol'=>$this->test?'USDSP':'USDT',
                 'token'=>$this->test?'0x0000000000000000000000000000000000000000':'0x55d398326f99059fF775485246999027B3197955'],
-            'state'=>$state === 'simulated'?'test_paid':$state, 'rate'=>$order['quote']['label'],
+            'state'=>$state, 'rate'=>$order['quote']['label'],
         ];
     }
 }

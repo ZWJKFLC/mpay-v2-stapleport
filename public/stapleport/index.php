@@ -5,6 +5,7 @@ use app\common\sdk\stapleport\Store;
 
 require dirname(__DIR__, 2)."/app/common/sdk/stapleport/bootstrap.php";
 
+ini_set('display_errors', '0');
 header('Cache-Control: no-store');
 header('Referrer-Policy: no-referrer');
 header('X-Content-Type-Options: nosniff');
